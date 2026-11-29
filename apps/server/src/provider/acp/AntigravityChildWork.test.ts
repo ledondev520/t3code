@@ -662,6 +662,70 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
   );
 
   it.effect(
+    "counts a detached child the runtime reported errored without sourceMetadata as no longer at work",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-errored-" });
+        const aliveChild = "33333333-3333-4000-8000-333333333333";
+        const writeJson = (segments: ReadonlyArray<string>, value: unknown) => {
+          const file = path.join(profile, "antigravity-acp", "brain", ...segments);
+          return fs
+            .makeDirectory(path.dirname(file), { recursive: true })
+            .pipe(Effect.andThen(fs.writeFileString(file, JSON.stringify(value))));
+        };
+
+        const launchChild = (conversationId: string, role: string, callId: string) =>
+          Effect.all([
+            writeJson([ROOT, ".system_generated", "subagents", `${conversationId}.json`], {
+              conversationId,
+              subagentDescriptor: { typeName: "research", role },
+              state: "SUBAGENT_STATE_ALIVE",
+            }),
+            writeJson([conversationId, ".system_generated", "messages", "launch.json"], {
+              sender: ROOT,
+              content: LAUNCH.prompt,
+              sourceMetadata: {
+                tool: { conversationId: ROOT, toolCall: { id: callId, name: "invoke_subagent" } },
+              },
+            }),
+          ]);
+
+        // Shapes as agy 1.5.18 writes them when a detached child stops due to an execution/API
+        // error: its record stays ALIVE and the parent's inbox gets a `system` notice with no
+        // `sourceMetadata`, naming the child only inside `content`.
+        yield* launchChild(CHILD, "Read-Only Code Reviewer", "call_errored");
+        yield* launchChild(aliveChild, "Still Working Reviewer", "call_alive");
+        yield* writeJson([ROOT, ".system_generated", "messages", "errored.json"], {
+          id: "errored",
+          recipient: ROOT,
+          sender: "system",
+          priority: "MESSAGE_PRIORITY_HIGH",
+          renderDetails: { messageTitle: "Error from Read-Only Code Reviewer (research)" },
+          content: `The subagent Read-Only Code Reviewer (research) with id "${CHILD}" encountered an error and has either stopped or failed to start execution: agent executor error: streamGenerateContent: EOF`,
+        });
+        // An unrelated `system` message that quotes the same phrasing mid-body must not clear a
+        // still-running sibling.
+        yield* writeJson([ROOT, ".system_generated", "messages", "unrelated-system.json"], {
+          id: "unrelated",
+          recipient: ROOT,
+          sender: "system",
+          priority: "MESSAGE_PRIORITY_LOW",
+          content: `[Notice] Diagnostic quote: The subagent Still Working Reviewer (research) with id "${aliveChild}" encountered an error and has either stopped or failed to start execution: example`,
+        });
+
+        expect(
+          yield* readAntigravityChildrenAtWork({
+            profileDirectory: profile,
+            rootSessionId: ROOT,
+            toolCallIds: ["call_errored", "call_alive"],
+          }),
+        ).toEqual(["call_alive"]);
+      }),
+  );
+
+  it.effect(
     "reads legacy disk-backed swarm worker transcripts and tracks working vs parked or killed members",
     () =>
       Effect.gen(function* () {

@@ -1288,10 +1288,7 @@ const messageTime = (message: ChildMessage, missing: number) => {
 function lastReportTimes(parentInbox: ReadonlyArray<ChildMessage>) {
   const reported = new Map<string | undefined, number>();
   for (const message of parentInbox) {
-    // A child that ends its turn without send_message is reported by the runtime's
-    // "has gone idle" notice, which names the child only in its metadata.
-    const childId =
-      message.sender === "system" ? message.sourceMetadata?.conversationId : message.sender;
+    const childId = reportedChildId(message);
     const time = messageTime(message, Number.POSITIVE_INFINITY);
     reported.set(childId, Math.max(reported.get(childId) ?? Number.NEGATIVE_INFINITY, time));
   }
@@ -1647,11 +1644,25 @@ export const readAntigravityPendingReply = Effect.fn("readAntigravityPendingRepl
   },
 );
 
+// agy 1.5 writes a `system` inbox notice with no `sourceMetadata` when a detached subagent crashes
+// or fails to start, leaving its on-disk record in `SUBAGENT_STATE_ALIVE`.
+const SUBAGENT_ERROR_NOTICE =
+  /^The subagent [^\r\n]+? with id "([A-Za-z0-9-]{1,64})" encountered an error and has either stopped or failed to start execution:/;
+
+function reportedChildId(message: ChildMessage): string | undefined {
+  if (message.sender !== "system") return message.sender;
+  // A child that ends its turn without send_message is reported by the runtime's
+  // "has gone idle" notice, which names the child in `sourceMetadata.conversationId`.
+  const metadataId = message.sourceMetadata?.conversationId;
+  if (metadataId !== undefined && metadataId.length > 0) return metadataId;
+  return message.content?.match(SUBAGENT_ERROR_NOTICE)?.[1];
+}
+
 /**
  * agy 1.5 children outlive their `invoke_subagent` call and the agent reports no end for them:
- * a child is done, or waits for guidance, once its message or idle notice is in the parent's
- * inbox or its record says it was killed. Returns the launching tool call ids of children with neither; none when the
- * records prove nothing.
+ * a child is done, or waits for guidance, once its message, idle notice, or error notice is in the
+ * parent's inbox or its record says it was killed. Returns the launching tool call ids of children
+ * with none of these; none when the records prove nothing.
  */
 export const readAntigravityChildrenAtWork = Effect.fn("readAntigravityChildrenAtWork")(
   function* (input: {
